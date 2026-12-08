@@ -32,7 +32,7 @@ if (!defined('_PS_VERSION_')) {
  *
  * @return bool
  */
-function upgrade_module_3_0_1($module)
+function upgrade_module_3_0_2($module)
 {
     return Db::getInstance()->execute(
         'ALTER TABLE `' . _DB_PREFIX_ . 'emailsubscription`
