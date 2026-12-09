@@ -23,7 +23,7 @@
  * International Registered Trademark & Property of PrestaShop SA
  */
 $(document).ready(function () {
-    $('.block_newsletter form, .ps-emailsubscription form').on('submit', function () {
+    $('.block_newsletter form, .ps-emailsubscription form').on('submit', function (event) {
         var psemailsubscriptionForm = $(this);
         if (typeof psemailsubscription_subscription === 'undefined') {
             return true;
@@ -46,6 +46,8 @@ $(document).ready(function () {
                 console.log(err);
             }
         });
-        return false;
+        // Not return false: it would also stop the propagation, and other listeners
+        // such as the psgdpr consent log would never see the submission
+        event.preventDefault();
     });
 });
