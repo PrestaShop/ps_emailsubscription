@@ -99,8 +99,9 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
         $this->description = $this->trans('Keep in touch with your customers the way you want, add a form to the homepage of your store and allow all the curious to subscribe to your newsletter.', [], 'Modules.Emailsubscription.Admin');
         $this->confirmUninstall = $this->trans('Are you sure that you want to delete all of your contacts?', [], 'Modules.Emailsubscription.Admin');
         $this->ps_versions_compliancy = ['min' => '8.2.0', 'max' => _PS_VERSION_];
+        $this->module_key = '408db9d0f0d35b41b2f14971647591aa';
 
-        $this->version = '3.0.1';
+        $this->version = '3.0.2';
         $this->author = 'PrestaShop';
         $this->error = false;
         $this->valid = false;
@@ -168,7 +169,8 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
             `http_referer` VARCHAR(255) NULL,
             `active` TINYINT(1) NOT NULL DEFAULT \'0\',
             `id_lang` int(10) NOT NULL DEFAULT \'0\',
-            PRIMARY KEY(`id`)
+            PRIMARY KEY(`id`),
+            KEY `email_shop` (`email`, `id_shop`)
         ) ENGINE=' . _MYSQL_ENGINE_ . ' default CHARSET=utf8');
     }
 
@@ -417,6 +419,8 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
             }
         }
 
+        $action = Tools::getValue('action');
+
         // hook for newsletter registration/unregistration : fill-in hookError string is there is an error
         $hookError = null;
         Hook::exec(
@@ -424,7 +428,7 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
             [
                 'hookName' => $hookName,
                 'email' => $_POST['email'],
-                'action' => $_POST['action'],
+                'action' => $action,
                 'hookError' => &$hookError,
                 'module' => $this->name,
             ]
@@ -436,7 +440,7 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
 
         if (empty($_POST['email']) || !Validate::isEmail($_POST['email'])) {
             return $this->error = $this->trans('Invalid email address.', [], 'Shop.Notifications.Error');
-        } elseif ($_POST['action'] == static::NEWSLETTER_UNSUBSCRIPTION) {
+        } elseif ($action == static::NEWSLETTER_UNSUBSCRIPTION) {
             $register_status = $this->isNewsletterRegistered($_POST['email']);
 
             if ($register_status < 1) {
@@ -448,7 +452,7 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
             }
 
             return $this->valid = $this->trans('Unsubscription successful.', [], 'Modules.Emailsubscription.Shop');
-        } elseif ($_POST['action'] == static::NEWSLETTER_SUBSCRIPTION) {
+        } elseif ($action == static::NEWSLETTER_SUBSCRIPTION) {
             $register_status = $this->isNewsletterRegistered($_POST['email']);
             if ($register_status > 0) {
                 return $this->error = $this->trans('This email address is already registered.', [], 'Modules.Emailsubscription.Shop');
@@ -492,7 +496,7 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
             [
                 'hookName' => $hookName,
                 'email' => $_POST['email'],
-                'action' => $_POST['action'],
+                'action' => $action,
                 'error' => &$this->error,
                 'module' => $this->name,
             ]
@@ -951,21 +955,6 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
     }
 
     /**
-     * Returns the admin controller with a concrete type. Context::$controller is typed
-     * as the PHPStan-opaque LegacyControllerContext on PrestaShop 9.x, which prevents
-     * static resolution of legacy controller methods such as getLanguages().
-     *
-     * @return AdminController
-     */
-    private function getAdminController()
-    {
-        /** @var AdminController $controller */
-        $controller = $this->context->controller;
-
-        return $controller;
-    }
-
-    /**
      * Deletes duplicates email in newsletter table.
      *
      * @param array $params
@@ -979,25 +968,20 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
         if (empty($params['newCustomer'])) {
             return false;
         }
+
         $id_shop = $params['newCustomer']->id_shop;
         $email = $params['newCustomer']->email;
-        $newsletter = $params['newCustomer']->newsletter;
-        if (Validate::isEmail($email)) {
-            if ($params['newCustomer']->newsletter && $code = Configuration::get('NW_VOUCHER_CODE')) {
-                $this->sendVoucher($email, $code);
-            }
-            if ($params['newCustomer']->newsletter) {
-                return (bool) Db::getInstance()->execute('DELETE FROM ' . _DB_PREFIX_ . 'emailsubscription WHERE id_shop=' . (int) $id_shop . ' AND email=\'' . pSQL($email) . "'");
-            }
+
+        if (!Validate::isEmail($email)) {
+            return false;
         }
 
-        if ($newsletter) {
-            if (Configuration::get('NW_CONFIRMATION_EMAIL')) {// send confirmation email
-                $this->sendConfirmationEmail($params['newCustomer']->email);
+        if ($params['newCustomer']->newsletter) {
+            if ($code = Configuration::get('NW_VOUCHER_CODE')) {
+                $this->sendVoucher($email, $code);
             }
-            if ($code = Configuration::get('NW_VOUCHER_CODE')) {// send voucher
-                $this->sendVoucher($params['newCustomer']->email, $code);
-            }
+
+            return Db::getInstance()->execute('DELETE FROM `' . _DB_PREFIX_ . 'emailsubscription` WHERE id_shop = ' . (int) $id_shop . ' AND email = "' . pSQL($email) . '"');
         }
 
         return true;
@@ -1005,14 +989,29 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
 
     public function hookActionObjectCustomerUpdateBefore($params)
     {
+        // Reload the customer to get the newsletter state currently persisted in the database.
+        // $params['object'] already contains the new value that is about to be saved.
+        // Comparing both states allows us to detect an actual subscription transition (0 -> 1)
+        // and avoid removing an existing email subscription during unrelated customer updates.
         $customer = new Customer($params['object']->id);
         $this->_origin_newsletter = (int) $customer->newsletter;
 
-        Db::getInstance()->execute('DELETE FROM ' . _DB_PREFIX_ . 'emailsubscription WHERE id_shop=' . (int) $params['object']->id_shop . ' AND email=\'' . pSQL($params['object']->email) . "'");
+        // Only handle a real newsletter subscription transition (0 -> 1).
+        // Existing email subscriptions must be preserved for unrelated customer updates.
+        if ($this->_origin_newsletter || !$params['object']->newsletter) {
+            return;
+        }
+
+        Db::getInstance()->execute(
+            'DELETE FROM ' . _DB_PREFIX_ . 'emailsubscription
+            WHERE id_shop=' . (int) $params['object']->id_shop . '
+            AND email=\'' . pSQL($params['object']->email) . "'"
+        );
     }
 
     public function hookActionCustomerAccountUpdate($params)
     {
+        // Send newsletter-related emails only when the customer has just subscribed (0 -> 1).
         if ($this->_origin_newsletter || !$params['customer']->newsletter) {
             return;
         }
@@ -1038,16 +1037,16 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
      */
     public function hookAdditionalCustomerFormFields($params)
     {
+        $conditions = Configuration::get('NW_CONDITIONS', $this->context->language->id);
+        $hasConditions = !empty($conditions);
         $label = $this->trans(
             'Sign up for our newsletter[1][2]%conditions%[/2]',
             [
                 '_raw' => true,
-                '[1]' => '<br>',
-                '[2]' => '<em>',
-                '%conditions%' => Tools::htmlentitiesUTF8(
-                    Configuration::get('NW_CONDITIONS', $this->context->language->id)
-                ),
-                '[/2]' => '</em>',
+                '[1]' => $hasConditions ? '<br>' : '',
+                '[2]' => $hasConditions ? '<em>' : '',
+                '%conditions%' => $hasConditions ? Tools::htmlentitiesUTF8($conditions) : '',
+                '[/2]' => $hasConditions ? '</em>' : '',
             ],
             'Modules.Emailsubscription.Shop'
         );
@@ -1141,7 +1140,7 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
         $helper->token = Tools::getAdminTokenLite('AdminModules');
         $helper->tpl_vars = [
             'fields_value' => $this->getConfigFieldsValues(),
-            'languages' => $this->getAdminController()->getLanguages(),
+            'languages' => $this->context->controller->getLanguages(),
             'id_language' => $this->context->language->id,
         ];
 
@@ -1242,7 +1241,7 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
         $helper->token = Tools::getAdminTokenLite('AdminModules');
         $helper->tpl_vars = [
             'fields_value' => $this->getConfigFieldsValues(),
-            'languages' => $this->getAdminController()->getLanguages(),
+            'languages' => $this->context->controller->getLanguages(),
             'id_language' => $this->context->language->id,
         ];
 
@@ -1281,7 +1280,7 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
         $helper->token = Tools::getAdminTokenLite('AdminModules');
         $helper->tpl_vars = [
             'fields_value' => ['searched_email' => $this->_searched_email],
-            'languages' => $this->getAdminController()->getLanguages(),
+            'languages' => $this->context->controller->getLanguages(),
             'id_language' => $this->context->language->id,
         ];
 

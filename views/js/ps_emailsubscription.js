@@ -23,11 +23,20 @@
  * International Registered Trademark & Property of PrestaShop SA
  */
 $(document).ready(function () {
-    $('.block_newsletter form').on('submit', function () {
+    $('.block_newsletter form, .ps-emailsubscription form').on('submit', function (event) {
         var psemailsubscriptionForm = $(this);
         if (typeof psemailsubscription_subscription === 'undefined') {
             return true;
         }
+        // Not return false: it would also stop the propagation, and other listeners
+        // such as the psgdpr consent log would never see the submission
+        event.preventDefault();
+        // A double click must not subscribe twice: ignore the submission while one is running
+        if (psemailsubscriptionForm.data('psemailsubscriptionPending')) {
+            event.stopImmediatePropagation();
+            return;
+        }
+        psemailsubscriptionForm.data('psemailsubscriptionPending', true);
         $('.block_newsletter_alert').remove();
         $.ajax({
             type: 'POST',
@@ -44,8 +53,10 @@ $(document).ready(function () {
             },
             error: function (err) {
                 console.log(err);
+            },
+            complete: function () {
+                psemailsubscriptionForm.data('psemailsubscriptionPending', false);
             }
         });
-        return false;
     });
 });
