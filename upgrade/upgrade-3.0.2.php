@@ -34,6 +34,14 @@ if (!defined('_PS_VERSION_')) {
  */
 function upgrade_module_3_0_2($module)
 {
+    // The index may already exist, added by hand or by a previous attempt
+    $existingIndex = Db::getInstance()->executeS(
+        'SHOW INDEX FROM `' . _DB_PREFIX_ . 'emailsubscription` WHERE Key_name = \'email_shop\''
+    );
+    if (!empty($existingIndex)) {
+        return true;
+    }
+
     return Db::getInstance()->execute(
         'ALTER TABLE `' . _DB_PREFIX_ . 'emailsubscription`
         ADD KEY `email_shop` (`email`, `id_shop`)'
