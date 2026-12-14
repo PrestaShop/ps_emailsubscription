@@ -242,7 +242,7 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
             }
 
             Tools::redirectAdmin($this->context->link->getAdminLink('AdminModules', true, [], ['configure' => $this->name, 'conf' => 4]));
-        } elseif (Tools::isSubmit('submitExport') && $action = Tools::getValue('action')) {
+        } elseif (Tools::isSubmit('submitExport') && Tools::getValue('action') === 'customers') {
             $this->export_csv();
         } elseif (Tools::isSubmit('searchEmail')) {
             $this->_searched_email = Tools::getValue('searched_email');
@@ -1317,47 +1317,59 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
             $this->context = Context::getContext();
         }
 
-        $this->file = 'export_' . Configuration::get('PS_NEWSLETTER_RAND') . '.csv';
-        // Getting data...
-        $countries = Country::getCountries($this->context->language->id);
-        // ...formatting array
-        $countries_list = [$this->trans('All countries', [], 'Admin.Global')];
-        foreach ($countries as $country) {
-            $countries_list[$country['id_country']] = $country['name'];
+        if (!$this->context->employee || !$this->context->employee->isLoggedBack() || !$this->getPermission('configure')) {
+            $this->_html .= $this->displayError($this->trans('Access denied.', [], 'Admin.Notifications.Error'));
+
+            return;
         }
 
         $result = $this->getCustomers();
-
-        if ($result) {
-            if (!$nb = count($result)) {
-                $this->_html .= $this->displayError($this->trans('No customers found with these filters!', [], 'Modules.Emailsubscription.Admin'));
-            } elseif ($fd = @fopen(dirname(__FILE__) . '/' . strval(preg_replace('#\.{2,}#', '.', Tools::getValue('action'))) . '_' . $this->file, 'w')) {
-                $header = ['id', 'shop_name', 'gender', 'lastname', 'firstname', 'email', 'subscribed', 'subscribed_on', 'iso_language'];
-                $array_to_export = array_merge([$header], $result);
-
-                foreach ($array_to_export as $tab) {
-                    $this->myFputCsv($fd, $tab);
-                }
-
-                fclose($fd);
-
-                $this->_html .= $this->displayConfirmation(
-                    sprintf($this->trans('The .CSV file has been successfully exported: %d customers found.', [], 'Modules.Emailsubscription.Admin'), $nb) . '<br />
-                <a href="' . $this->context->shop->getBaseURI() . 'modules/ps_emailsubscription/' . Tools::safeOutput(strval(Tools::getValue('action'))) . '_' . $this->file . '">
-                <b>' . $this->trans('Download the file', [], 'Modules.Emailsubscription.Admin') . ' ' . $this->file . '</b>
-                </a>
-                <br />
-                <ol style="margin-top: 10px;">
-                    <li style="color: red;">' .
-                    $this->trans('WARNING: When opening this .csv file with Excel, choose UTF-8 encoding to avoid strange characters.', [], 'Modules.Emailsubscription.Admin') .
-                    '</li>
-                </ol>');
-            } else {
-                $this->_html .= $this->displayError($this->trans('Error: Write access limited', [], 'Modules.Emailsubscription.Admin') . ' ' . dirname(__FILE__) . '/' . strval(Tools::getValue('action')) . '_' . $this->file . ' !');
-            }
-        } else {
+        if (!$result) {
             $this->_html .= $this->displayError($this->trans('No result found!', [], 'Modules.Emailsubscription.Admin'));
+
+            return;
         }
+
+        // Do not write personal data to the publicly accessible module directory.
+        if (headers_sent()) {
+            $this->_html .= $this->displayError($this->trans('An error occurred while exporting the CSV file.', [], 'Modules.Emailsubscription.Admin'));
+
+            return;
+        }
+
+        // Discard pending output so that it cannot corrupt the CSV download.
+        while (ob_get_level() > 0) {
+            if (!(ob_get_status()['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE) || !ob_end_clean()) {
+                $this->_html .= $this->displayError($this->trans('An error occurred while exporting the CSV file.', [], 'Modules.Emailsubscription.Admin'));
+
+                return;
+            }
+        }
+
+        $fd = fopen('php://output', 'w');
+        if ($fd === false) {
+            $this->_html .= $this->displayError($this->trans('Error: Write access limited', [], 'Modules.Emailsubscription.Admin'));
+
+            return;
+        }
+
+        $this->file = 'customers_export_' . date('Ymd_His') . '.csv';
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="' . $this->file . '"');
+        header('Cache-Control: no-store, private');
+        header('X-Content-Type-Options: nosniff');
+
+        $header = ['id', 'shop_name', 'gender', 'lastname', 'firstname', 'email', 'subscribed', 'subscribed_on', 'iso_language'];
+        if ($this->myFputCsv($fd, $header)) {
+            foreach ($result as $row) {
+                if (!$this->myFputCsv($fd, $row)) {
+                    break;
+                }
+            }
+        }
+
+        fclose($fd);
+        exit;
     }
 
     private function getCustomers()
@@ -1429,8 +1441,12 @@ class Ps_Emailsubscription extends Module implements WidgetInterface
         $sanitizedRow = $this->sanitizeCsvRow($array);
 
         if (false === fputcsv($fd, $sanitizedRow, ';', '"', '\\')) {
-            $this->post_errors[] = $this->trans('Error: Write access limited', [], 'Modules.Emailsubscription.Admin') . ' ' . dirname(__FILE__) . '/' . $this->file . ' !';
+            PrestaShopLogger::addLog('ps_emailsubscription: CSV export write failed.', 3);
+
+            return false;
         }
+
+        return true;
     }
 
     /**
